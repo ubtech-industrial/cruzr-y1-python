@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cruzry1"
+version = "0.1.0a1"
+requires-python = ">=3.12"
+dependencies = [
+  "rosa @ git+https://github.com/ubtech-industrial/rosa-python.git@v0.1.0-alpha.1",
+  "grpcio==1.59.0",
+  "protobuf==4.25.8",
+]
+
+[dependency-groups]
+dev = [
+  "ruff",
+  "ty",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.uv.sources]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cruzry1*"]
+
+[tool.poetry]
+packages = [{ include = "cruzry1" }]
