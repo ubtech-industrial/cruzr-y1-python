@@ -4,12 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cruzry1"
-version = "0.1.0a1"
+version = "0.2.0a1"
 requires-python = ">=3.12"
 dependencies = [
-  "rosa @ git+https://github.com/ubtech-industrial/rosa-python.git@v0.1.0-alpha.1",
-  "grpcio==1.59.0",
-  "protobuf==4.25.8",
+  "rosa @ git+https://github.com/ubtech-industrial/rosa-python.git@v0.2.0-alpha.1",
 ]
 
 [dependency-groups]
@@ -18,14 +16,26 @@ dev = [
   "ty",
 ]
 
-[tool.ruff]
-line-length = 100
-
 [tool.uv.sources]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["cruzry1*"]
+
+[tool.ruff]
+line-length = 100
+force-exclude = true
+extend-exclude = [
+  "cruzry1/__init__.py",
+  "cruzry1/hardware/__init__.py",
+  "cruzry1/hardware/camera.py",
+  "cruzry1/hardware/imu.py",
+  "cruzry1/hardware/joint.py",
+  "cruzry1/hardware/lidar_2d.py",
+  "cruzry1/hardware/light.py",
+  "cruzry1/system/__init__.py",
+  "cruzry1/system/calibration.py",
+]
 
 [tool.poetry]
 packages = [{ include = "cruzry1" }]

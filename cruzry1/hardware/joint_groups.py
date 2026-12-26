@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from rosa import Failure, Result, StateView, TransportError
+from rosa import CallError, Duration, ErrorInfo, StateView
 from rosa.hardware.joint import (
-    EnableJointError,
+    JointControlError,
+    JointControlMode,
     JointControlService,
     JointGroupController,
-    JointStateGroup,
-    JointStatusGroup,
+    JointGroupDescriptor,
+    JointGroupId,
+    JointId,
+    JointStatesSnapshot,
     JointTarget,
-    SetJointTargetError,
 )
-from rosa.runtime import RuntimeFailure
+from rosa.remote import TransportError
+from rosa.runtime import Failure, Result, RuntimeFailure
 from rosa.runtime.bindings import (
     BindingCatalog,
     BindingFailure,
@@ -26,41 +29,45 @@ from .joint import (
     JOINT_GROUP_DUAL_ARMS,
     JOINT_GROUP_LEFT_ARM,
     JOINT_GROUP_RIGHT_ARM,
-    JOINT_L_ELBOW_ROLL,
-    JOINT_L_ELBOW_YAW,
-    JOINT_L_SHOULDER_PITCH,
-    JOINT_L_SHOULDER_ROLL,
-    JOINT_L_SHOULDER_YAW,
-    JOINT_L_WRIST_PITCH,
-    JOINT_L_WRIST_ROLL,
-    JOINT_R_ELBOW_ROLL,
-    JOINT_R_ELBOW_YAW,
-    JOINT_R_SHOULDER_PITCH,
-    JOINT_R_SHOULDER_ROLL,
-    JOINT_R_SHOULDER_YAW,
-    JOINT_R_WRIST_PITCH,
-    JOINT_R_WRIST_ROLL,
+    JOINT_GROUP_TORSO,
+    JOINT_LEFT_ELBOW_ROLL,
+    JOINT_LEFT_ELBOW_YAW,
+    JOINT_LEFT_SHOULDER_PITCH,
+    JOINT_LEFT_SHOULDER_ROLL,
+    JOINT_LEFT_SHOULDER_YAW,
+    JOINT_LEFT_WRIST_PITCH,
+    JOINT_LEFT_WRIST_ROLL,
+    JOINT_RIGHT_ELBOW_ROLL,
+    JOINT_RIGHT_ELBOW_YAW,
+    JOINT_RIGHT_SHOULDER_PITCH,
+    JOINT_RIGHT_SHOULDER_ROLL,
+    JOINT_RIGHT_SHOULDER_YAW,
+    JOINT_RIGHT_WRIST_PITCH,
+    JOINT_RIGHT_WRIST_ROLL,
+    JOINT_TORSO_LIFT,
 )
 
 _LEFT_ARM_JOINT_IDS = (
-    JOINT_L_SHOULDER_PITCH,
-    JOINT_L_SHOULDER_ROLL,
-    JOINT_L_SHOULDER_YAW,
-    JOINT_L_ELBOW_ROLL,
-    JOINT_L_ELBOW_YAW,
-    JOINT_L_WRIST_ROLL,
-    JOINT_L_WRIST_PITCH,
+    JOINT_LEFT_SHOULDER_PITCH,
+    JOINT_LEFT_SHOULDER_ROLL,
+    JOINT_LEFT_SHOULDER_YAW,
+    JOINT_LEFT_ELBOW_ROLL,
+    JOINT_LEFT_ELBOW_YAW,
+    JOINT_LEFT_WRIST_ROLL,
+    JOINT_LEFT_WRIST_PITCH,
 )
 
 _RIGHT_ARM_JOINT_IDS = (
-    JOINT_R_SHOULDER_PITCH,
-    JOINT_R_SHOULDER_ROLL,
-    JOINT_R_SHOULDER_YAW,
-    JOINT_R_ELBOW_ROLL,
-    JOINT_R_ELBOW_YAW,
-    JOINT_R_WRIST_ROLL,
-    JOINT_R_WRIST_PITCH,
+    JOINT_RIGHT_SHOULDER_PITCH,
+    JOINT_RIGHT_SHOULDER_ROLL,
+    JOINT_RIGHT_SHOULDER_YAW,
+    JOINT_RIGHT_ELBOW_ROLL,
+    JOINT_RIGHT_ELBOW_YAW,
+    JOINT_RIGHT_WRIST_ROLL,
+    JOINT_RIGHT_WRIST_PITCH,
 )
+
+_TORSO_JOINT_IDS = (JOINT_TORSO_LIFT,)
 
 
 def joint_ids_for_group(group_id: str) -> Result[list[str], RuntimeFailure]:
@@ -71,6 +78,8 @@ def joint_ids_for_group(group_id: str) -> Result[list[str], RuntimeFailure]:
         return Result(value=list(_RIGHT_ARM_JOINT_IDS))
     if group_id == JOINT_GROUP_DUAL_ARMS:
         return Result(value=[*_LEFT_ARM_JOINT_IDS, *_RIGHT_ARM_JOINT_IDS])
+    if group_id == JOINT_GROUP_TORSO:
+        return Result(value=list(_TORSO_JOINT_IDS))
     return Result(
         error=Failure(
             RuntimeFailure.INVALID_ARGUMENT,
@@ -80,64 +89,105 @@ def joint_ids_for_group(group_id: str) -> Result[list[str], RuntimeFailure]:
     )
 
 
+def _is_valid_target(target: JointTarget) -> bool:
+    if target.mode is JointControlMode.position:
+        return target.position is not None
+    if target.mode is JointControlMode.velocity:
+        return target.velocity is not None and target.position is None
+    if target.mode is JointControlMode.effort:
+        return target.effort is not None and target.position is None and target.velocity is None
+    return False
+
+
 class _JointGroupControllerEntity:
     """Internal adapter for one named Cruzr Y1 joint group."""
 
     def __init__(
         self,
         service: JointControlService,
-        name: str,
-        joint_ids: list[str],
+        group_id: JointGroupId,
+        joint_ids: list[JointId],
     ) -> None:
         self._service = service
-        self._name = name
+        self._group_id = group_id
         self._joint_ids = tuple(joint_ids)
 
     @property
-    def name(self) -> str:
-        return self._name
+    def group_id(self) -> JointGroupId:
+        """Return the logical group identifier."""
+        return self._group_id
 
     @property
-    def joint_ids(self) -> list[str]:
+    def joint_ids(self) -> list[JointId]:
+        """Return the ordered joint identifiers belonging to this group."""
         return list(self._joint_ids)
 
-    async def enable(self) -> Result[None, EnableJointError | TransportError]:
-        return await self._service.enable(self.joint_ids)
+    @property
+    def states(self) -> StateView[JointStatesSnapshot, JointControlError | TransportError]:
+        """Observe combined drive status and measured motion states for this group."""
+        return self._service.observe_joint_states(self.joint_ids)
 
-    async def disable(self) -> Result[None, TransportError]:
-        return await self._service.disable(self.joint_ids)
+    async def query_descriptor(self) -> JointGroupDescriptor:
+        """Query static descriptors and limits for this joint group."""
+        descriptor = await self._service.query_group_descriptor(self._group_id)
+        if descriptor is None:
+            raise CallError(
+                ErrorInfo(
+                    JointControlError.group_not_found,
+                    int(JointControlError.group_not_found),
+                    f"unknown joint group: {self._group_id}",
+                )
+            )
+        return descriptor
 
-    def observe_statuses(self) -> StateView[JointStatusGroup, TransportError]:
-        return self._service.observe_statuses(self.joint_ids)
+    async def enable(self) -> None:
+        """Enable all joint drives in this group."""
+        await self._service.enable(self.joint_ids)
 
-    def observe_states(self) -> StateView[JointStateGroup, TransportError]:
-        return self._service.observe_states(self.joint_ids)
+    async def disable(self) -> None:
+        """Disable all joint drives in this group."""
+        await self._service.disable(self.joint_ids)
+
+    async def stop_controlled(self) -> None:
+        """Request an immediate Level-2 controlled stop across all joints in this group."""
+        await self._service.stop_controlled(self.joint_ids)
 
     async def set_targets(
-        self, targets: list[JointTarget]
-    ) -> Result[None, SetJointTargetError | TransportError]:
+        self,
+        targets: list[JointTarget],
+        watchdog_timeout: Duration | None = None,
+    ) -> None:
+        """Validate and forward joint targets to the underlying service."""
+        if not targets:
+            return
+        if watchdog_timeout is not None and watchdog_timeout <= Duration.ZERO:
+            raise CallError(
+                ErrorInfo(
+                    JointControlError.invalid_watchdog_timeout,
+                    int(JointControlError.invalid_watchdog_timeout),
+                    "watchdog_timeout must be positive",
+                )
+            )
         seen: set[str] = set()
         for target in targets:
             if target.joint_id not in self._joint_ids:
-                return Result(
-                    error=Failure(
-                        SetJointTargetError.joint_not_found,
-                        int(SetJointTargetError.joint_not_found),
-                        f"joint {target.joint_id!r} is not in group {self._name!r}",
+                raise CallError(
+                    ErrorInfo(
+                        JointControlError.joint_not_found,
+                        int(JointControlError.joint_not_found),
+                        f"joint {target.joint_id!r} is not in group {self._group_id!r}",
                     )
                 )
-            if target.joint_id in seen or (
-                target.position is None and target.velocity is None and target.effort is None
-            ):
-                return Result(
-                    error=Failure(
-                        SetJointTargetError.invalid_target,
-                        int(SetJointTargetError.invalid_target),
-                        "target joint ids must be unique and each target must set a field",
+            if target.joint_id in seen or not _is_valid_target(target):
+                raise CallError(
+                    ErrorInfo(
+                        JointControlError.invalid_target,
+                        int(JointControlError.invalid_target),
+                        "target joint ids must be unique and fields must match control mode",
                     )
                 )
             seen.add(target.joint_id)
-        return await self._service.set_targets(targets)
+        await self._service.set_targets(targets, watchdog_timeout)
 
 
 async def make_joint_group_controller(
@@ -165,16 +215,21 @@ async def make_joint_group_controller(
 
 def _create_joint_group_controller(
     service: JointControlService | None,
-    name: str,
+    group_id: str,
     joint_ids: list[str],
 ) -> Result[JointGroupController, RuntimeFailure]:
     """Validate group data before constructing the internal entity adapter."""
-    if service is None or not name or not joint_ids or any(not joint_id for joint_id in joint_ids):
+    if (
+        service is None
+        or not group_id
+        or not joint_ids
+        or any(not joint_id for joint_id in joint_ids)
+    ):
         return Result(
             error=Failure(
                 RuntimeFailure.INVALID_ARGUMENT,
                 int(RuntimeFailure.INVALID_ARGUMENT),
-                "JointGroupControllerEntity needs a service, name and joints",
+                "JointGroupControllerEntity needs a service, group_id and joints",
             )
         )
     if len(set(joint_ids)) != len(joint_ids):
@@ -185,7 +240,7 @@ def _create_joint_group_controller(
                 "joint ids must be unique",
             )
         )
-    return Result(value=_JointGroupControllerEntity(service, name, joint_ids))
+    return Result(value=_JointGroupControllerEntity(service, group_id, joint_ids))
 
 
 def add_joint_group_entity_binding(
